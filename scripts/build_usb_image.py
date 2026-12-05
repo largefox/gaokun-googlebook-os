@@ -164,39 +164,43 @@ def build_esp_image(work: str, gaokun_tag: str, sdboot_path: str, out_path: str,
     for src, dst in copies:
         subprocess.run(["mcopy", "-i", out_path, src, dst], check=True)
 
-    default_entry = "gbos-usb-dev.conf" if profile == "dev" else "gbos-usb-enforcing.conf"
     tmp_dir = os.path.dirname(out_path)
     loader_conf = os.path.join(tmp_dir, "loader.conf.tmp")
-    entry_dev = os.path.join(tmp_dir, "gbos-usb-dev.conf.tmp")
-    entry_enf = os.path.join(tmp_dir, "gbos-usb-enforcing.conf.tmp")
+    entry_primary = os.path.join(tmp_dir, "entry-primary.conf.tmp")
+    entry_secondary = os.path.join(tmp_dir, "entry-secondary.conf.tmp")
+
+    def render_bls(title: str, version: str, sort_key: str, cmdline: str) -> str:
+        return (
+            f"title      {title}\n"
+            f"version    {version}\n"
+            f"sort-key   {sort_key}\n"
+            "linux      /EFI/gbos/vmlinuz.efi\n"
+            "devicetree /EFI/gbos/gaokun3.dtb\n"
+            "initrd     /EFI/gbos/ramdisk.img\n"
+            f"options    {cmdline}\n"
+        )
+
+    dev_bls = render_bls("GoogleBook OS USB (Dev Permissive)", "usb-dev", "01-gbos-dev", cmd_dev)
+    enf_bls = render_bls("GoogleBook OS USB (Enforcing)", "usb-rel", "02-gbos-enforcing", cmd_enf)
+    if profile == "dev":
+        primary_name, primary_body = "01-gbos-android-a.conf", dev_bls
+        secondary_name, secondary_body = "02-gbos-enforcing.conf", enf_bls
+    else:
+        primary_name, primary_body = "01-gbos-android-a.conf", enf_bls
+        secondary_name, secondary_body = "02-gbos-dev.conf", dev_bls
+
     try:
         with open(loader_conf, "w", newline="\n") as f:
-            f.write(f"default {default_entry}\ntimeout 5\nconsole-mode keep\neditor no\n")
-        with open(entry_dev, "w", newline="\n") as f:
-            f.write(
-                "title      GoogleBook OS USB (Dev Permissive)\n"
-                "version    usb-dev\n"
-                "sort-key   01-gbos-dev\n"
-                "linux      /EFI/gbos/vmlinuz.efi\n"
-                "devicetree /EFI/gbos/gaokun3.dtb\n"
-                "initrd     /EFI/gbos/ramdisk.img\n"
-                f"options    {cmd_dev}\n"
-            )
-        with open(entry_enf, "w", newline="\n") as f:
-            f.write(
-                "title      GoogleBook OS USB (Enforcing)\n"
-                "version    usb-rel\n"
-                "sort-key   02-gbos-enforcing\n"
-                "linux      /EFI/gbos/vmlinuz.efi\n"
-                "devicetree /EFI/gbos/gaokun3.dtb\n"
-                "initrd     /EFI/gbos/ramdisk.img\n"
-                f"options    {cmd_enf}\n"
-            )
+            f.write("default *-android-a.conf\ntimeout 5\nconsole-mode keep\neditor no\n")
+        with open(entry_primary, "w", newline="\n") as f:
+            f.write(primary_body)
+        with open(entry_secondary, "w", newline="\n") as f:
+            f.write(secondary_body)
         subprocess.run(["mcopy", "-i", out_path, loader_conf, "::/loader/loader.conf"], check=True)
-        subprocess.run(["mcopy", "-i", out_path, entry_dev, "::/loader/entries/gbos-usb-dev.conf"], check=True)
-        subprocess.run(["mcopy", "-i", out_path, entry_enf, "::/loader/entries/gbos-usb-enforcing.conf"], check=True)
+        subprocess.run(["mcopy", "-i", out_path, entry_primary, f"::/loader/entries/{primary_name}"], check=True)
+        subprocess.run(["mcopy", "-i", out_path, entry_secondary, f"::/loader/entries/{secondary_name}"], check=True)
     finally:
-        for p in (loader_conf, entry_dev, entry_enf):
+        for p in (loader_conf, entry_primary, entry_secondary):
             if os.path.exists(p):
                 os.remove(p)
     log("[+] Built FAT32 ESP image (128 MiB)")
@@ -342,10 +346,25 @@ def verify_usb_disk(img_path: str, sha_path: str) -> None:
     esp_entries = subprocess.run(["mdir", "-/", "-i", f"{img_path}@@{esp_start}", "::/"], capture_output=True, text=True, check=True).stdout
     # Normalize mtools 8.3 display ("BOOTAA64 EFI" -> "bootaa64.efi") alongside VFAT long names
     norm_entries = esp_entries.lower().replace("bootaa64 efi", "bootaa64.efi").replace("vmlinuz  efi", "vmlinuz.efi").replace("ramdisk  img", "ramdisk.img").replace("gaokun3  dtb", "gaokun3.dtb")
-    for req_file in ("bootaa64.efi", "vmlinuz.efi", "ramdisk.img", "gaokun3.dtb", "loader.conf", "gbos-usb-dev.conf", "gbos-usb-enforcing.conf"):
+    for req_file in ("bootaa64.efi", "vmlinuz.efi", "ramdisk.img", "gaokun3.dtb", "loader.conf", "01-gbos-android-a.conf"):
         assert req_file in norm_entries, f"Missing {req_file} in ESP"
+    loader_cfg = subprocess.run(
+        ["mtype", "-i", f"{img_path}@@{esp_start}", "::/loader/loader.conf"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    assert "default *-android-a.conf" in loader_cfg, f"Unexpected loader.conf content: {loader_cfg!r}"
+    entries_listing = subprocess.run(
+        ["mdir", "-b", "-i", f"{img_path}@@{esp_start}", "::/loader/entries"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    bls_names = sorted(
+        line.strip().rsplit("/", 1)[-1]
+        for line in entries_listing.splitlines()
+        if line.strip().lower().endswith(".conf")
+    )
+    assert len(bls_names) >= 2 and "01-gbos-android-a.conf" in bls_names, f"Unexpected BLS entries: {bls_names}"
     esp_uuid = read_gpt_part_uuid(img_path, "esp")
-    for entry_name in ("gbos-usb-dev.conf", "gbos-usb-enforcing.conf"):
+    for entry_name in bls_names:
         cfg = subprocess.run(
             ["mtype", "-i", f"{img_path}@@{esp_start}", f"::/loader/entries/{entry_name}"],
             capture_output=True, text=True, check=True,
@@ -354,7 +373,7 @@ def verify_usb_disk(img_path: str, sha_path: str) -> None:
         assert "androidboot.boot_devices=" not in cfg, f"Unexpected androidboot.boot_devices= in {entry_name}"
         assert f"androidboot.boot_part_uuid={esp_uuid}" in cfg, f"Missing androidboot.boot_part_uuid={esp_uuid} in {entry_name}"
         assert "androidboot.slot_suffix=_a" in cfg, f"Missing androidboot.slot_suffix=_a in {entry_name}"
-    print(f"[PASS] FAT32 ESP files & BLS entries verified (boot_part_uuid={esp_uuid})")
+    print(f"[PASS] FAT32 ESP files & BLS entries verified ({bls_names}, boot_part_uuid={esp_uuid})")
     print("ALL_USB_IMAGE_CHECKS_PASSED")
 
 

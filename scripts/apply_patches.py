@@ -181,7 +181,7 @@ def patch_system_ext(work: str, mica_dir: str, dump_erofs: str, profile: str) ->
     with open(os.path.join(sysext_dir, "etc/build.prop"), "w", newline="\n") as f:
         f.write(bp)
 
-    # Patch system_ext_sepolicy.cil from pristine: add gaokun3_app_kernel_prop
+    # Patch system_ext_sepolicy.cil from pristine: add gaokun3_app_kernel_prop and Enforcing fixes
     cil_path = os.path.join(sysext_dir, "etc/selinux/system_ext_sepolicy.cil")
     cil = pristine_cat(dump_erofs, erofs, "/etc/selinux/system_ext_sepolicy.cil").decode("utf-8")
     cil_add = (
@@ -194,7 +194,17 @@ def patch_system_ext(work: str, mica_dir: str, dump_erofs: str, profile: str) ->
         "(allow system_app gaokun3_app_kernel_prop (property_service (set)))\n"
         "(allow system_app gaokun3_app_kernel_prop (file (read getattr map open)))\n"
         "(allow vendor_init gaokun3_app_kernel_prop (file (read getattr map open)))\n"
+        "; Allow gpuservice to use Mesa Turnip / minigbm AIDL graphics allocator under Enforcing\n"
+        "(typeattributeset halclientdomain (gpuservice))\n"
+        "(typeattributeset hal_graphics_allocator_client (gpuservice))\n"
+        "(dontaudit gpuservice vendor_default_prop (file (read getattr map open)))\n"
     )
+    if profile == "dev":
+        cil_add += (
+            "; Allow Settings Developer Options (ro.debuggable=1) logpersist toggle under Enforcing\n"
+            "(allow system_app logpersistd_logging_prop (property_service (set)))\n"
+            "(allow system_app logpersistd_logging_prop (file (read getattr map open)))\n"
+        )
     with open(cil_path, "w", newline="\n") as f:
         f.write(cil.rstrip("\n") + cil_add)
 
