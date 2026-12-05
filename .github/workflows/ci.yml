@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Python syntax
+        run: python3 -m py_compile scripts/*.py
+
+      - name: Check Bash script syntax
+        run: bash -n scripts/ensure_work_mount.sh scripts/ci_build_in_arch.sh
+
+      - name: Check PowerShell script AST syntax
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile(
+              "scripts/Flash-UsbDisk.ps1",
+              [ref]$tokens,
+              [ref]$errors
+          )
+          if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.ToString() }
+              exit 1
+          }
+          Write-Host "Flash-UsbDisk.ps1 AST syntax OK (0 errors)"
+
+      - name: Unit test GPT parsing & USB cmdline derivation
+        run: |
+          python3 - << 'PY'
+          import os
+          import struct
+          import sys
+          import tempfile
+          import uuid
+          import zlib
+
+          sys.path.insert(0, os.path.abspath("scripts"))
+          import mica_disk
+          import build_usb_image
+
+          with tempfile.TemporaryDirectory() as tmp:
+              img = os.path.join(tmp, "test-usb.img")
+              esp_uuid = uuid.UUID("448e2ea0-db44-4dcb-ad22-c4b907e589c5")
+              super_uuid = uuid.UUID("95b4888c-fc7f-4e75-ae7b-8bfc61d8c3b5")
+
+              entries = bytearray(128 * 128)
+              specs = [
+                  (0, "esp", 2048, 264191, esp_uuid),
+                  (1, "super", 264192, 1000000, super_uuid),
+              ]
+              for idx, name, first_lba, last_lba, part_guid in specs:
+                  off = idx * 128
+                  entries[off : off + 16] = b"\x28\x73\x2a\xc1\x1f\xf8\xd2\x11\xba\x4b\x00\xa0\xc9\x3e\xc9\x3b"
+                  entries[off + 16 : off + 32] = part_guid.bytes_le
+                  struct.pack_into("<QQ", entries, off + 32, first_lba, last_lba)
+                  name_utf16 = name.encode("utf-16le")
+                  entries[off + 56 : off + 56 + len(name_utf16)] = name_utf16
+
+              entries_crc = zlib.crc32(entries) & 0xFFFFFFFF
+              hdr = bytearray(512)
+              hdr[0:8] = b"EFI PART"
+              struct.pack_into("<II", hdr, 8, 0x00010000, 92)
+              struct.pack_into("<QQQQ", hdr, 24, 1, 2000000, 2048, 1999966)
+              struct.pack_into("<QIII", hdr, 72, 2, 128, 128, entries_crc)
+              hdr_crc = zlib.crc32(hdr[:92]) & 0xFFFFFFFF
+              struct.pack_into("<I", hdr, 16, hdr_crc)
+
+              with open(img, "wb") as f:
+                  f.write(b"\x00" * 512)
+                  f.write(hdr)
+                  f.write(entries)
+
+              with open(img, "rb") as f:
+                  head = f.read(1024)
+                  need = mica_disk.gpt_bytes_needed(head)
+                  f.seek(0)
+                  parsed = mica_disk.parse_gpt(f.read(need))
+              assert parsed["esp"] == (2048 * 512, (264191 + 1) * 512)
+              assert parsed["super"] == (264192 * 512, (1000000 + 1) * 512)
+
+              got_uuid = build_usb_image.read_gpt_part_uuid(img, "esp")
+              assert got_uuid == str(esp_uuid), f"Unexpected UUID: {got_uuid}"
+
+              base_cmd = (
+                  "androidboot.hardware=gaokun3 androidboot.boot_devices=soc@0/1c20000.pcie "
+                  "androidboot.selinux=enforcing deferred_probe_timeout=10"
+              )
+              usb_dev = build_usb_image.derive_usb_cmdline(base_cmd, "permissive", got_uuid)
+              assert f"androidboot.boot_part_uuid={esp_uuid}" in usb_dev
+              assert "androidboot.boot_devices=" not in usb_dev
+              assert "androidboot.force_normal_boot" not in usb_dev
+              assert "androidboot.selinux=permissive" in usb_dev
+              assert "androidboot.slot_suffix=_a" in usb_dev
+              assert "deferred_probe_timeout=15" in usb_dev
+
+              usb_rel = build_usb_image.derive_usb_cmdline(base_cmd, "enforcing", got_uuid)
+              assert "androidboot.selinux=enforcing" in usb_rel
+
+              print("UNIT_TESTS_PASSED")
+          PY

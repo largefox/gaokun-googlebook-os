@@ -1,0 +1,24 @@
+# Build & work directories (keep large images off X: in GBOS_WORK)
+work/
+out/
+__pycache__/
+.pytest_cache/
+
+# Raw / compressed images & archives
+*.img
+*.img.zst
+*.erofs
+*.erofs.part
+*.zip
+*.iso
+*.tar
+*.tar.gz
+*.tar.xz
+
+# Keys & device-specific credentials
+*.p12
+*.pem
+*.pk8
+*.x509.pem
+adb_keys
+adb_keys.ek
