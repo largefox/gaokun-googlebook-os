@@ -386,6 +386,11 @@ def main() -> int:
     ap.add_argument("--size-gib", type=int, default=12)
     ap.add_argument("--verify-only", action="store_true")
     ap.add_argument("--patch-esp-only", action="store_true", help="Rebuild and overwrite only the 128 MiB ESP in an existing image")
+    ap.add_argument(
+        "--patch-system-only",
+        action="store_true",
+        help="Rebuild and overwrite only ESP (128 MiB) + super (7.0 GiB) in an existing image, preserving GPT/misc/metadata/userdata",
+    )
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -394,6 +399,50 @@ def main() -> int:
     sha_path = img_path + ".sha256"
 
     if args.verify_only:
+        verify_usb_disk(img_path, sha_path)
+        return 0
+
+    if args.patch_system_only:
+        if not os.path.isfile(img_path):
+            raise FileNotFoundError(f"Existing USB image not found for --patch-system-only: {img_path}")
+        for tool in ("mkfs.vfat", "mmd", "mcopy", "mdir", "mtype", "lpmake"):
+            if not shutil.which(tool):
+                raise FileNotFoundError(f"Required tool not found: {tool}")
+        with open(img_path, "rb") as f:
+            head0 = f.read(2 * SECTOR)
+            gpt_need = mica_disk.gpt_bytes_needed(head0)
+            f.seek(0)
+            gpt = mica_disk.parse_gpt(f.read(gpt_need))
+        esp_start_b, esp_end_b = gpt["esp"]
+        super_start_b, super_end_b = gpt["super"]
+        assert esp_start_b == 2048 * SECTOR and (esp_end_b - esp_start_b) == 262144 * SECTOR, (
+            f"Unexpected esp geometry: {(esp_start_b, esp_end_b)}"
+        )
+        assert super_start_b == 337920 * SECTOR and (super_end_b - super_start_b) == USB_SUPER_SIZE, (
+            f"Unexpected super geometry: {(super_start_b, super_end_b)}"
+        )
+        sdboot = ensure_systemd_boot(args.work, args.out_dir)
+        esp_uuid = read_gpt_part_uuid(img_path, "esp")
+        log(f"Preserving existing esp PARTUUID: {esp_uuid}")
+        esp_img = os.path.join(args.out_dir, ".tmp-esp.img")
+        super_img = os.path.join(args.out_dir, ".tmp-super.img")
+        try:
+            build_esp_image(args.work, args.gaokun_tag, sdboot, esp_img, args.profile, esp_uuid)
+            build_usb_super(args.work, args.gaokun_tag, super_img)
+            with open(img_path, "r+b") as disk_f:
+                log(f"Patching ESP @ offset {esp_start_b} & super @ offset {super_start_b} in {img_path} ...")
+                write_into_disk(disk_f, esp_start_b, esp_img)
+                write_into_disk(disk_f, super_start_b, super_img)
+                disk_f.flush()
+                os.fsync(disk_f.fileno())
+        finally:
+            for tmp in (esp_img, super_img):
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+        digest = sha256_file(img_path)
+        with open(sha_path, "w", newline="\n") as f:
+            f.write(f"{digest}  {img_name}\n")
+        log(f"[+] Updated {sha_path} ({digest})")
         verify_usb_disk(img_path, sha_path)
         return 0
 
@@ -417,6 +466,50 @@ def main() -> int:
         finally:
             if os.path.exists(esp_img):
                 os.remove(esp_img)
+        digest = sha256_file(img_path)
+        with open(sha_path, "w", newline="\n") as f:
+            f.write(f"{digest}  {img_name}\n")
+        log(f"[+] Updated {sha_path} ({digest})")
+        verify_usb_disk(img_path, sha_path)
+        return 0
+
+    if args.patch_system_only:
+        if not os.path.isfile(img_path):
+            raise FileNotFoundError(f"Existing USB image not found for --patch-system-only: {img_path}")
+        for tool in ("mkfs.vfat", "mmd", "mcopy", "mdir", "mtype", "lpmake"):
+            if not shutil.which(tool):
+                raise FileNotFoundError(f"Required tool not found: {tool}")
+        with open(img_path, "rb") as f:
+            head0 = f.read(2 * SECTOR)
+            gpt_need = mica_disk.gpt_bytes_needed(head0)
+            f.seek(0)
+            gpt = mica_disk.parse_gpt(f.read(gpt_need))
+        esp_start_b, esp_end_b = gpt["esp"]
+        super_start_b, super_end_b = gpt["super"]
+        assert esp_start_b == 2048 * SECTOR and (esp_end_b - esp_start_b) == 262144 * SECTOR, (
+            f"Unexpected esp geometry: {(esp_start_b, esp_end_b)}"
+        )
+        assert super_start_b == 337920 * SECTOR and (super_end_b - super_start_b) == USB_SUPER_SIZE, (
+            f"Unexpected super geometry: {(super_start_b, super_end_b)}"
+        )
+        sdboot = ensure_systemd_boot(args.work, args.out_dir)
+        esp_uuid = read_gpt_part_uuid(img_path, "esp")
+        log(f"Preserving existing esp PARTUUID: {esp_uuid}")
+        esp_img = os.path.join(args.out_dir, ".tmp-esp.img")
+        super_img = os.path.join(args.out_dir, ".tmp-super.img")
+        try:
+            build_esp_image(args.work, args.gaokun_tag, sdboot, esp_img, args.profile, esp_uuid)
+            build_usb_super(args.work, args.gaokun_tag, super_img)
+            with open(img_path, "r+b") as disk_f:
+                log(f"Patching ESP @ offset {esp_start_b} & super @ offset {super_start_b} in {img_path} ...")
+                write_into_disk(disk_f, esp_start_b, esp_img)
+                write_into_disk(disk_f, super_start_b, super_img)
+                disk_f.flush()
+                os.fsync(disk_f.fileno())
+        finally:
+            for tmp in (esp_img, super_img):
+                if os.path.exists(tmp):
+                    os.remove(tmp)
         digest = sha256_file(img_path)
         with open(sha_path, "w", newline="\n") as f:
             f.write(f"{digest}  {img_name}\n")

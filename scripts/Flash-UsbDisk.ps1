@@ -29,6 +29,9 @@ param(
     [switch]$RepairOnly,
 
     [Parameter()]
+    [switch]$UpdateSystem,
+
+    [Parameter()]
     [switch]$VerifyOnly,
 
     [Parameter()]
@@ -38,8 +41,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ($VerifyOnly -and $RepairOnly) {
-    throw 'Cannot combine -VerifyOnly and -RepairOnly.'
+$modeCount = @($VerifyOnly, $RepairOnly, $UpdateSystem).Where({ $_ }).Count
+if ($modeCount -gt 1) {
+    throw 'Specify at most one of -VerifyOnly, -RepairOnly, or -UpdateSystem.'
 }
 
 $imgItem = $null
@@ -77,6 +81,8 @@ $modeText = if ($VerifyOnly) {
     'VERIFY ONLY (read-only)'
 } elseif ($RepairOnly) {
     'REPAIR ESP + GPT ONLY (keeps misc/metadata/super/userdata)'
+} elseif ($UpdateSystem) {
+    'UPDATE ESP + SUPER ONLY (keeps GPT, misc, metadata, and userdata)'
 } else {
     'FULL ERASE & FLASH'
 }
@@ -99,10 +105,12 @@ if ($existingParts) {
         '  Existing Partitions (read-only inspection):'
     } elseif ($RepairOnly) {
         '  Existing Partitions (ESP + GPT header will be updated):'
+    } elseif ($UpdateSystem) {
+        '  Existing Partitions (ESP + super will be updated; userdata will be KEPT):'
     } else {
         '  Existing Partitions (WILL BE ERASED):'
     }
-    $warnColor = if ($VerifyOnly) { 'Cyan' } else { 'Red' }
+    $warnColor = if ($VerifyOnly) { 'Cyan' } elseif ($UpdateSystem) { 'Yellow' } else { 'Red' }
     Write-Host $warnTitle -ForegroundColor $warnColor
     $existingParts | ForEach-Object {
         $dl = if ($_.DriveLetter) { "$($_.DriveLetter):" } else { '-' }
@@ -114,6 +122,8 @@ Write-Host ''
 if (-not $VerifyOnly -and -not $Force) {
     $prompt = if ($RepairOnly) {
         "Type 'YES' to update ESP + relocate backup GPT on Disk $DiskNumber ($($disk.FriendlyName))"
+    } elseif ($UpdateSystem) {
+        "Type 'YES' to update ESP (128 MiB) + super (7.0 GiB) on Disk $DiskNumber ($($disk.FriendlyName)) while keeping userdata"
     } else {
         "Type 'YES' to erase ALL data on Disk $DiskNumber ($($disk.FriendlyName)) and flash image"
     }
@@ -132,7 +142,7 @@ if (-not $VerifyOnly) {
         Set-Disk -Number $DiskNumber -IsReadOnly $false
     }
 
-    if (-not $RepairOnly -and $disk.PartitionStyle -ne 'RAW') {
+    if (-not $RepairOnly -and -not $UpdateSystem -and $disk.PartitionStyle -ne 'RAW') {
         Write-Host "Clearing existing partitions on Disk $DiskNumber ..."
         try {
             Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false
@@ -224,6 +234,81 @@ function Read-Exact {
         }
         $read += $n
     }
+}
+
+function Get-GptPartitionsFromHead {
+    param([byte[]]$Head)
+    if ($Head.Length -lt 1024 -or [System.Text.Encoding]::ASCII.GetString($Head, 512, 8) -ne 'EFI PART') {
+        throw 'Primary GPT signature invalid'
+    }
+    [uint64]$entryLba = [BitConverter]::ToUInt64($Head, 512 + 72)
+    if ($entryLba -ne 2) {
+        throw "Primary GPT PartitionEntryLBA ($entryLba) != 2"
+    }
+    [uint32]$entryCount = [BitConverter]::ToUInt32($Head, 512 + 80)
+    [uint32]$entrySize = [BitConverter]::ToUInt32($Head, 512 + 84)
+    $parts = @{}
+    for ($idx = 0; $idx -lt $entryCount; $idx++) {
+        $off = [int]($entryLba * 512 + $idx * $entrySize)
+        if ($off + $entrySize -gt $Head.Length) { break }
+        $hasGuid = $false
+        for ($g = 0; $g -lt 16; $g++) {
+            if ($Head[$off + $g] -ne 0) { $hasGuid = $true; break }
+        }
+        if (-not $hasGuid) { continue }
+        $firstLba = [BitConverter]::ToUInt64($Head, $off + 32)
+        $lastLba = [BitConverter]::ToUInt64($Head, $off + 40)
+        $guidBytes = New-Object byte[] 16
+        [Array]::Copy($Head, $off + 16, $guidBytes, 0, 16)
+        $pGuid = [Guid]::new($guidBytes)
+        $pName = ([System.Text.Encoding]::Unicode.GetString($Head, $off + 56, 72) -split [char]0)[0]
+        $parts[$pName] = [PSCustomObject]@{
+            StartLba   = $firstLba
+            LastLba    = $lastLba
+            ByteOffset = ([int64]$firstLba) * [int64]512
+            SizeBytes  = ([int64]($lastLba - $firstLba + 1)) * [int64]512
+            Guid       = $pGuid
+        }
+    }
+    return $parts
+}
+
+function Copy-ImageRegion {
+    param(
+        [System.IO.Stream]$Src,
+        [System.IO.Stream]$Dst,
+        [byte[]]$Buffer,
+        [int64]$SrcOffset,
+        [int64]$DstOffset,
+        [int64]$Length,
+        [string]$Label,
+        [bool]$ShowProgress = $false
+    )
+    $Src.Position = $SrcOffset
+    $Dst.Position = $DstOffset
+    [int64]$done = 0
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $lastLog = -1.0
+    Write-Host ("Writing {0} ({1:N2} MiB @ offset {2}) ..." -f $Label, ($Length / 1MB), $DstOffset)
+    while ($done -lt $Length) {
+        $toRead = [int][Math]::Min([int64]$Buffer.Length, [int64]($Length - $done))
+        Read-Exact -Stream $Src -Buffer $Buffer -Count $toRead
+        if (($toRead % 512) -ne 0) {
+            throw "Unaligned write size $toRead for $Label"
+        }
+        $Dst.Write($Buffer, 0, $toRead)
+        $done += $toRead
+        if ($ShowProgress) {
+            $elapsed = $sw.Elapsed.TotalSeconds
+            if (($elapsed - $lastLog) -ge 2.0 -or $done -eq $Length) {
+                $pct = ($done * 100.0) / $Length
+                $rate = ($done / 1MB) / [Math]::Max($elapsed, 0.05)
+                Write-Host ("  {0:N1} / {1:N1} MiB ({2:N1}%) @ {3:N1} MiB/s" -f ($done / 1MB), ($Length / 1MB), $pct, $rate)
+                $lastLog = $elapsed
+            }
+        }
+    }
+    $Dst.Flush()
 }
 
 function Repair-GptForPhysicalDisk {
@@ -381,8 +466,8 @@ try {
         [int64]$bufSize = 4 * 1024 * 1024
         $buf = New-Object byte[] $bufSize
 
+        [uint64]$expectedLastLba = [uint64]([int64]$disk.Size / 512) - 1
         if ($VerifyOnly) {
-            [uint64]$expectedLastLba = [uint64]([int64]$disk.Size / 512) - 1
             $gptPos = [PSCustomObject]@{
                 LastLba = $expectedLastLba
                 BackupEntriesLba = $expectedLastLba - 32
@@ -397,47 +482,47 @@ try {
                 throw "Target disk has no valid GPT ('$chkSig'); run without -RepairOnly for a full flash."
             }
 
-            # Copy 128 MiB ESP from image (offset 1 MiB, size 128 MiB)
-            [int64]$espOff = 2048 * 512
-            [int64]$espLen = 262144 * 512
-            [int64]$done = 0
-            $imgStream.Position = $espOff
-            $diskStream.Position = $espOff
-            Write-Host "Updating 128 MiB ESP partition at offset $espOff ..."
-            while ($done -lt $espLen) {
-                $toRead = [int][Math]::Min([int64]$bufSize, [int64]($espLen - $done))
-                Read-Exact -Stream $imgStream -Buffer $buf -Count $toRead
-                $diskStream.Write($buf, 0, $toRead)
-                $done += $toRead
+            Copy-ImageRegion -Src $imgStream -Dst $diskStream -Buffer $buf `
+                -SrcOffset (2048 * 512) -DstOffset (2048 * 512) -Length (262144 * 512) `
+                -Label '128 MiB ESP' -ShowProgress $false
+            $gptPos = Repair-GptForPhysicalDisk -DiskStream $diskStream -DiskBytes ([int64]$disk.Size)
+        } elseif ($UpdateSystem) {
+            $diskGptHead = New-Object byte[] (1024 * 1024)
+            $imgGptHead = New-Object byte[] (1024 * 1024)
+            $diskStream.Position = 0
+            Read-Exact -Stream $diskStream -Buffer $diskGptHead -Count $diskGptHead.Length
+            $imgStream.Position = 0
+            Read-Exact -Stream $imgStream -Buffer $imgGptHead -Count $imgGptHead.Length
+
+            $diskParts = Get-GptPartitionsFromHead -Head $diskGptHead
+            $imgParts = Get-GptPartitionsFromHead -Head $imgGptHead
+            foreach ($req in @('esp', 'super')) {
+                if (-not $diskParts.ContainsKey($req) -or -not $imgParts.ContainsKey($req)) {
+                    throw "Missing '$req' partition in disk or image GPT"
+                }
+                if ($diskParts[$req].ByteOffset -ne $imgParts[$req].ByteOffset -or $diskParts[$req].SizeBytes -ne $imgParts[$req].SizeBytes) {
+                    throw "Partition '$req' geometry mismatch (disk=$($diskParts[$req].ByteOffset):$($diskParts[$req].SizeBytes) image=$($imgParts[$req].ByteOffset):$($imgParts[$req].SizeBytes))"
+                }
             }
-            $diskStream.Flush()
+            if ($diskParts['esp'].Guid -ne $imgParts['esp'].Guid) {
+                throw ("ESP PARTUUID mismatch (disk=$($diskParts['esp'].Guid) image=$($imgParts['esp'].Guid)); pass updated image or use -RepairOnly first.")
+            }
+
+            Copy-ImageRegion -Src $imgStream -Dst $diskStream -Buffer $buf `
+                -SrcOffset $imgParts['esp'].ByteOffset -DstOffset $diskParts['esp'].ByteOffset `
+                -Length $imgParts['esp'].SizeBytes -Label '128 MiB ESP' -ShowProgress $false
+            Copy-ImageRegion -Src $imgStream -Dst $diskStream -Buffer $buf `
+                -SrcOffset $imgParts['super'].ByteOffset -DstOffset $diskParts['super'].ByteOffset `
+                -Length $imgParts['super'].SizeBytes -Label '7.0 GiB super' -ShowProgress $true
+
+            $gptPos = [PSCustomObject]@{
+                LastLba = $expectedLastLba
+                BackupEntriesLba = $expectedLastLba - 32
+            }
         } else {
-            [int64]$written = 0
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $lastLog = -1.0
-
-            Write-Host "Writing $imgLen bytes to $physPath ..."
-            while ($written -lt $imgLen) {
-                $toRead = [int][Math]::Min([int64]$bufSize, [int64]($imgLen - $written))
-                Read-Exact -Stream $imgStream -Buffer $buf -Count $toRead
-                if (($toRead % 512) -ne 0) {
-                    throw "Unaligned read size $toRead"
-                }
-                $diskStream.Write($buf, 0, $toRead)
-                $written += $toRead
-
-                $elapsed = $sw.Elapsed.TotalSeconds
-                if (($elapsed - $lastLog) -ge 2.0 -or $written -eq $imgLen) {
-                    $pct = ($written * 100.0) / $imgLen
-                    $rate = ($written / 1MB) / [Math]::Max($elapsed, 0.05)
-                    Write-Host ("  {0:N1} / {1:N1} MiB ({2:N1}%) @ {3:N1} MiB/s" -f ($written / 1MB), ($imgLen / 1MB), $pct, $rate)
-                    $lastLog = $elapsed
-                }
-            }
-            $diskStream.Flush()
-        }
-
-        if (-not $VerifyOnly) {
+            Copy-ImageRegion -Src $imgStream -Dst $diskStream -Buffer $buf `
+                -SrcOffset 0 -DstOffset 0 -Length $imgLen `
+                -Label $physPath -ShowProgress $true
             $gptPos = Repair-GptForPhysicalDisk -DiskStream $diskStream -DiskBytes ([int64]$disk.Size)
         }
 
