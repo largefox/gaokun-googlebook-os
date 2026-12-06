@@ -78,7 +78,7 @@ def verify_boot_img(release_dir: str, profile: str) -> None:
         assert full_cmd, "Empty boot cmdline"
         assert all(0x20 <= ord(c) <= 0x7E for c in full_cmd), "Non-printable ASCII in cmdline"
         assert "androidboot.hardware=gaokun3" in full_cmd
-        expected_sel = "androidboot.selinux=permissive" if profile == "dev" else "androidboot.selinux=enforcing"
+        expected_sel = "androidboot.selinux=enforcing"
         assert expected_sel in full_cmd, f"Expected {expected_sel} in cmdline: {full_cmd}"
 
         kernel = open(os.path.join(tmp, "kernel"), "rb").read(4)
@@ -163,9 +163,14 @@ def verify_secilc(work: str) -> None:
     assert secilc, "secilc not found"
     trees = os.path.join(work, "trees")
     gref = os.path.join(work, "gaokun3_ref")
+    genfs_cil = os.path.join(trees, "system/system/etc/selinux/plat_sepolicy_genfs_202604.cil")
     cil_files = [
         os.path.join(trees, "system/system/etc/selinux/plat_sepolicy.cil"),
         os.path.join(trees, "system/system/etc/selinux/mapping/202604.cil"),
+    ]
+    if os.path.isfile(genfs_cil):
+        cil_files.append(genfs_cil)
+    cil_files += [
         os.path.join(trees, "system_ext/etc/selinux/system_ext_sepolicy.cil"),
         os.path.join(trees, "system_ext/etc/selinux/mapping/202604.cil"),
         os.path.join(trees, "product/etc/selinux/product_sepolicy.cil"),

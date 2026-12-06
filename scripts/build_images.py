@@ -23,19 +23,6 @@ SUPER_SIZE = 12884901888
 GROUP_SIZE = 12683575296
 FALLBACK_LABELS = {"u:object_r:unlabeled:s0", "u:object_r:rootfs:s0"}
 
-BOOT_PARAMS = {
-    "header_version": "2",
-    "pagesize": "2048",
-    "base": "0x00000000",
-    "kernel_offset": "0x10008000",
-    "ramdisk_offset": "0x11000000",
-    "second_offset": "0x00000000",
-    "tags_offset": "0x10000100",
-    "dtb_offset": "0x11f00000",
-    "os_version": "17.0.0",
-    "os_patch_level": "2026-10",
-}
-
 
 def log(msg: str) -> None:
     print(msg, flush=True)
@@ -248,55 +235,11 @@ def build_ext4_partition(
     return img_path, sz
 
 
-def parse_boot_cmdline(boot_info_path: str) -> str:
-    txt = open(boot_info_path).read()
-    cmd = ""
-    extra = ""
-    for line in txt.splitlines():
-        if line.startswith("command line args: "):
-            cmd = line[len("command line args: ") :]
-        elif line.startswith("additional command line args: "):
-            extra = line[len("additional command line args: ") :]
-    full = cmd + extra
-    if not full or "androidboot.hardware=gaokun3" not in full:
-        raise RuntimeError(f"Unexpected cmdline in {boot_info_path}: {full!r}")
-    return full
-
-
 def build_boot_image(work: str, gaokun_tag: str, out_dir: str, profile: str) -> str:
     gaokun_dir = os.path.join(work, "gaokun3", gaokun_tag)
     dst_boot = os.path.join(out_dir, "boot.img")
-    if profile == "release":
-        shutil.copy2(os.path.join(gaokun_dir, "boot.img"), dst_boot)
-        log(f"[+] Copied stock release boot.img -> {dst_boot}")
-        return dst_boot
-
-    boot_unpacked = os.path.join(gaokun_dir, "boot_unpacked")
-    cmdline = parse_boot_cmdline(os.path.join(gaokun_dir, "boot_info.txt"))
-    if "androidboot.selinux=enforcing" not in cmdline:
-        raise RuntimeError(f"Expected androidboot.selinux=enforcing in stock cmdline: {cmdline}")
-    cmdline_dev = cmdline.replace("androidboot.selinux=enforcing", "androidboot.selinux=permissive", 1)
-
-    cmd = [
-        "mkbootimg",
-        "--kernel", os.path.join(boot_unpacked, "kernel"),
-        "--ramdisk", os.path.join(boot_unpacked, "ramdisk"),
-        "--dtb", os.path.join(boot_unpacked, "dtb"),
-        "--header_version", BOOT_PARAMS["header_version"],
-        "--pagesize", BOOT_PARAMS["pagesize"],
-        "--base", BOOT_PARAMS["base"],
-        "--kernel_offset", BOOT_PARAMS["kernel_offset"],
-        "--ramdisk_offset", BOOT_PARAMS["ramdisk_offset"],
-        "--second_offset", BOOT_PARAMS["second_offset"],
-        "--tags_offset", BOOT_PARAMS["tags_offset"],
-        "--dtb_offset", BOOT_PARAMS["dtb_offset"],
-        "--os_version", BOOT_PARAMS["os_version"],
-        "--os_patch_level", BOOT_PARAMS["os_patch_level"],
-        "--cmdline", cmdline_dev,
-        "--output", dst_boot,
-    ]
-    subprocess.run(cmd, check=True)
-    log(f"[+] Built dev boot.img (selinux=permissive) -> {dst_boot}")
+    shutil.copy2(os.path.join(gaokun_dir, "boot.img"), dst_boot)
+    log(f"[+] Copied stock gaokun3 boot.img (enforcing, profile={profile}) -> {dst_boot}")
     return dst_boot
 
 
@@ -308,7 +251,7 @@ def main() -> int:
     ap.add_argument("--profile", choices=["dev", "release"], default="dev")
     args = ap.parse_args()
 
-    for tool in ("mke2fs", "e2fsdroid", "e2fsck", "debugfs", "lpmake", "lpdump", "zstd", "mkbootimg"):
+    for tool in ("mke2fs", "e2fsdroid", "e2fsck", "debugfs", "lpmake", "lpdump", "zstd"):
         if not shutil.which(tool):
             raise FileNotFoundError(f"Required tool not found: {tool}")
 

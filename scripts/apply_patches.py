@@ -91,35 +91,16 @@ def patch_system(work: str, mica_dir: str, dump_erofs: str, profile: str) -> Non
             "ro.adb.secure=0\n"
             "persist.sys.usb.config=adb\n"
             "persist.adb.tcp.port=5555\n"
-            "ro.gbos.bootlog=1\n"
             "ro.logd.kernel=true\n"
         )
     with open(os.path.join(sys_dir, "system/build.prop"), "w", newline="\n") as f:
         f.write(bp)
 
-    # Bootlog init rc (dev only)
-    bootlog_rc = os.path.join(sys_dir, "system/etc/init/gbos-bootlog.rc")
+    # Clean up any legacy bring-up bootlog init rc (mica user init always enforces SELinux,
+    # so init cannot exec /system/bin/logcat directly)
+    remove_path(os.path.join(sys_dir, "system/etc/init/gbos-bootlog.rc"))
     plat_fc_path = os.path.join(sys_dir, "system/etc/selinux/plat_file_contexts")
     plat_fc = pristine_cat(dump_erofs, erofs, "/system/etc/selinux/plat_file_contexts").decode("utf-8")
-    if profile == "dev":
-        with open(bootlog_rc, "w", newline="\n") as f:
-            f.write(
-                "# GoogleBook OS on gaokun3: persistent bring-up logcat in /metadata/gbos-bootlog\n"
-                "service gbos_bootlog /system/bin/logcat -b main,system,events,crash -v threadtime "
-                "-f /metadata/gbos-bootlog/logcat.txt -r 1024 -n 3 *:V\n"
-                "    user root\n"
-                "    group root log readproc\n"
-                "    seclabel u:r:init:s0\n"
-                "    disabled\n"
-                "    oneshot\n\n"
-                "on post-fs && property:ro.gbos.bootlog=1\n"
-                "    mkdir /metadata/gbos-bootlog 0770 root system\n"
-                "    start gbos_bootlog\n"
-            )
-        os.chmod(bootlog_rc, 0o644)
-        plat_fc = plat_fc.rstrip("\n") + f"\n{MARKER}\n/system/etc/init/gbos-bootlog\\.rc u:object_r:system_file:s0\n"
-    else:
-        remove_path(bootlog_rc)
 
     with open(plat_fc_path, "w", newline="\n") as f:
         f.write(plat_fc)
@@ -198,6 +179,7 @@ def patch_system_ext(work: str, mica_dir: str, dump_erofs: str, profile: str) ->
         "(typeattributeset halclientdomain (gpuservice))\n"
         "(typeattributeset hal_graphics_allocator_client (gpuservice))\n"
         "(dontaudit gpuservice vendor_default_prop (file (read getattr map open)))\n"
+        "(dontaudit gpuservice vendor_minigbm_debug_prop (file (read getattr map open)))\n"
     )
     if profile == "dev":
         cil_add += (
@@ -309,7 +291,6 @@ def patch_product(work: str, mica_dir: str, dump_erofs: str, profile: str) -> No
             "ro.adb.secure=0",
             "persist.sys.usb.config=adb",
             "persist.adb.tcp.port=5555",
-            "ro.gbos.bootlog=1",
             "ro.logd.kernel=true",
         ]
     bp = bp.rstrip("\n") + "\n" + "\n".join(extra) + "\n"
@@ -339,9 +320,14 @@ def run_secilc_gate(work: str, secilc: str) -> None:
     prod_dir = os.path.join(work, "trees", "product")
     gaokun_ref = os.path.join(work, "gaokun3_ref")
 
+    genfs_cil = os.path.join(sys_dir, "system/etc/selinux/plat_sepolicy_genfs_202604.cil")
     cil_files = [
         os.path.join(sys_dir, "system/etc/selinux/plat_sepolicy.cil"),
         os.path.join(sys_dir, "system/etc/selinux/mapping/202604.cil"),
+    ]
+    if os.path.isfile(genfs_cil):
+        cil_files.append(genfs_cil)
+    cil_files += [
         os.path.join(sysext_dir, "etc/selinux/system_ext_sepolicy.cil"),
         os.path.join(sysext_dir, "etc/selinux/mapping/202604.cil"),
         os.path.join(prod_dir, "etc/selinux/product_sepolicy.cil"),

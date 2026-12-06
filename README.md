@@ -10,14 +10,14 @@
 
 | 组件 | 来源 | 说明 |
 |---|---|---|
-| 内核 & UEFI 引导 (`boot.img`, `gk3boot.efi`) | `gaokun-android v1.0.0` | 主线 Linux 7.4.y + `gaokun3` 补丁栈（`dev` 模式仅将 cmdline 设为 `androidboot.selinux=permissive` 以便首启排障；`release` 模式原样保留 `enforcing`） |
+| 内核 & UEFI 引导 (`boot.img`, `gk3boot.efi`) | `gaokun-android v1.0.0` | 主线 Linux + `gaokun3` 补丁栈（`mica` 为 `user` 版，`init` 始终启用 **SELinux Enforcing**，`dev` 与 `release` 均使用 `androidboot.selinux=enforcing`） |
 | 硬件底层 (`vendor_a.img`) | `gaokun-android v1.0.0` | **原样逐字节保留**：120Hz 横屏显示、Mesa Turnip Vulkan 1.3 + ANGLE、M-Pencil 压感/防误触、磁吸键盘与触控板、Wi-Fi/蓝牙、扬声器 Histen/麦克风阵列、前后摄、指纹、65W PD 充电、0.5W s2idle 待机、软件 KeyMint/Gatekeeper |
 | 桌面系统 (`system_a`, `system_ext_a`, `product_a`) | GoogleBook OS `mica` (`16833189_CL3B.260622.286.R2`) | 移除 Dell/ChromeOS EC/Trusty VM/RepairMode 硬件强绑定组件，保留完整桌面窗口化 UI、`SystemUITitan`、`NexusLauncherRelease` 与服务桩适配 |
 | 输出格式 | `boot.img` + `super.img.zst` + `install-artifacts.sha256` | 与 `gaokun-android` 官方 Windows 安装器（`v0.2.1`）及 Live USB 安装器（`v0.2.0`）完全兼容，支持与 Windows 11 安全双系统 |
 
-### 首启注意事项（`dev` 调试档）
-- `dev` 构建启用了 `androidboot.selinux=permissive`、免密 USB ADB（`ro.adb.secure=0`）、TCP ADB（`5555` 端口）以及开机日志服务（`/metadata/gbos-bootlog/logcat.txt`），便于实机抓首启日志。
-- 完成实机日志回传并确认无关键 AVC 拒绝或服务异常后，可切换 `--profile release` 生成带 `enforcing` 内核与严格 ADB 鉴权的正式镜像。
+### `dev` 与 `release` 档位说明
+- `mica` 为 Google 官方 `user` 构建，其 `/system/bin/init` 会始终强制启用 **SELinux Enforcing**，本工具链已在 `system_ext_sepolicy.cil` 中补齐 `Enforcing` 下 `gpuservice` 与开发者选项所需的 SELinux 策略。
+- `dev` 调试档默认启用 `ro.debuggable=1`、免密 USB ADB（`ro.adb.secure=0`）、TCP ADB（`5555` 端口）及开发者选项 `logpersist` 开关所需的 SELinux 规则；`release` 正式档关闭 `ro.debuggable=1` 并保留严格 ADB 鉴权。
 
 ---
 
@@ -68,7 +68,7 @@ python3 '/mnt/x/gaokun-GoogleBook OS/scripts/build_usb_image.py' --profile dev -
 
 1. **写入 USB 盘 / 移动硬盘盒**：
    - 准备一个 **16 GB 及以上**的高速 U 盘或外接 USB 硬盘（镜像总大小 `12.0 GiB`，兼容实际容量 ~14.3 GiB 的 16 GB U 盘；会清空目标盘全部数据）。
-   - **Windows 推荐工具**：在管理员 PowerShell 运行 [scripts/Flash-UsbDisk.ps1](scripts/Flash-UsbDisk.ps1)（内建 `BusType=USB` / 非系统盘 / 序列号三重防误刷校验、自动锁定卸载 ESP 卷、按目标盘真实扇区数重定位备份 GPT，并校验 `esp`/`misc`/`super` 结构；支持 `-RepairOnly` 仅刷新 ESP 与修复 GPT，以及 `-VerifyOnly` 只读诊断）：
+   - **Windows 推荐工具**：在管理员 PowerShell 运行 [scripts/Flash-UsbDisk.ps1](scripts/Flash-UsbDisk.ps1)（内建 `BusType=USB` / 非系统盘 / 序列号三重防误刷校验、自动锁定卸载 ESP 卷、按目标盘真实扇区数重定位备份 GPT，并校验 `esp`/`misc`/`super` 结构；支持 `-RepairOnly` 仅刷新 ESP 与修复 GPT、`-UpdateSystem` 仅更新 `esp` 与 `super` 并完整保留已有 `userdata`，以及 `-VerifyOnly` 只读诊断）：
      ```powershell
      & '.\scripts\Flash-UsbDisk.ps1' -DiskNumber <N> -ExpectedSerial '<SERIAL>'
      ```
@@ -77,7 +77,7 @@ python3 '/mnt/x/gaokun-GoogleBook OS/scripts/build_usb_image.py' --profile dev -
 2. **插口与 UEFI 启动**：
    - 先在平板 UEFI 中 **关闭 Secure Boot**。
    - 建议将启动盘插在平板 **右侧 USB-C 口**（固定 Host 模式），把靠近电源键一侧的左侧 USB-C 口留给有线 ADB 调试；若外接 2.5 寸机械硬盘盒直插供电不足，请改接带外接供电的 USB-C Hub。
-   - 开机按 **F12** / 音量键启动选择菜单从该 USB 盘启动，在 `systemd-boot` 菜单选择 `GoogleBook OS USB (Dev Permissive)`（默认 5 秒自动进入）；命令行使用 `androidboot.boot_part_uuid` 精确绑定 USB 盘上的 ESP 分区 UUID，不会挂载或改动内置 NVMe 中的 Windows 分区。
+   - 开机按 **F12** / 音量键启动选择菜单从该 USB 盘启动，在 `systemd-boot` 菜单选择 `GoogleBook OS USB (Enforcing / Dev ADB)`（对应 `01-gbos-android-a.conf`，默认 5 秒自动进入）；命令行使用 `androidboot.boot_part_uuid` 精确绑定 USB 盘上的 ESP 分区 UUID，不会挂载或改动内置 NVMe 中的 Windows 分区。
 
 ---
 
@@ -106,14 +106,12 @@ python3 '/mnt/x/gaokun-GoogleBook OS/scripts/build_usb_image.py' --profile dev -
 
 ---
 
-## 首启日志收集（用于收紧为 `enforcing`）
+## 调试日志收集
 
-系统启动后（或进入桌面/卡开机动画时），通过靠近电源键的 USB-C 口或 Wi-Fi `adb connect <平板IP>:5555` 采集：
+系统启动后（或进入桌面时），通过靠近电源键的 USB-C 口或 Wi-Fi `adb connect <平板IP>:5555` 采集：
 
 ```bash
 adb logcat -b all -d > gbos_logcat.txt
 adb shell dmesg > gbos_dmesg.txt
 adb shell "dmesg | grep avc" > gbos_avc.txt
 ```
-
-若系统未起 ADB 但挂载了 `/metadata`，可在重启后通过 Live 环境或调试终端提取 `/metadata/gbos-bootlog/logcat.txt`。

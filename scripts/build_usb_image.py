@@ -145,7 +145,6 @@ def build_esp_image(work: str, gaokun_tag: str, sdboot_path: str, out_path: str,
     gaokun_dir = os.path.join(work, "gaokun3", gaokun_tag)
     boot_unpacked = os.path.join(gaokun_dir, "boot_unpacked")
     base_cmd = parse_boot_cmdline(os.path.join(gaokun_dir, "boot_info.txt"))
-    cmd_dev = derive_usb_cmdline(base_cmd, "permissive", esp_part_uuid)
     cmd_enf = derive_usb_cmdline(base_cmd, "enforcing", esp_part_uuid)
 
     if os.path.exists(out_path):
@@ -167,7 +166,6 @@ def build_esp_image(work: str, gaokun_tag: str, sdboot_path: str, out_path: str,
     tmp_dir = os.path.dirname(out_path)
     loader_conf = os.path.join(tmp_dir, "loader.conf.tmp")
     entry_primary = os.path.join(tmp_dir, "entry-primary.conf.tmp")
-    entry_secondary = os.path.join(tmp_dir, "entry-secondary.conf.tmp")
 
     def render_bls(title: str, version: str, sort_key: str, cmdline: str) -> str:
         return (
@@ -180,27 +178,20 @@ def build_esp_image(work: str, gaokun_tag: str, sdboot_path: str, out_path: str,
             f"options    {cmdline}\n"
         )
 
-    dev_bls = render_bls("GoogleBook OS USB (Dev Permissive)", "usb-dev", "01-gbos-dev", cmd_dev)
-    enf_bls = render_bls("GoogleBook OS USB (Enforcing)", "usb-rel", "02-gbos-enforcing", cmd_enf)
     if profile == "dev":
-        primary_name, primary_body = "01-gbos-android-a.conf", dev_bls
-        secondary_name, secondary_body = "02-gbos-enforcing.conf", enf_bls
+        primary_body = render_bls("GoogleBook OS USB (Enforcing / Dev ADB)", "usb-dev", "01-gbos-dev", cmd_enf)
     else:
-        primary_name, primary_body = "01-gbos-android-a.conf", enf_bls
-        secondary_name, secondary_body = "02-gbos-dev.conf", dev_bls
+        primary_body = render_bls("GoogleBook OS USB (Enforcing)", "usb-rel", "01-gbos-rel", cmd_enf)
 
     try:
         with open(loader_conf, "w", newline="\n") as f:
             f.write("default *-android-a.conf\ntimeout 5\nconsole-mode keep\neditor no\n")
         with open(entry_primary, "w", newline="\n") as f:
             f.write(primary_body)
-        with open(entry_secondary, "w", newline="\n") as f:
-            f.write(secondary_body)
         subprocess.run(["mcopy", "-i", out_path, loader_conf, "::/loader/loader.conf"], check=True)
-        subprocess.run(["mcopy", "-i", out_path, entry_primary, f"::/loader/entries/{primary_name}"], check=True)
-        subprocess.run(["mcopy", "-i", out_path, entry_secondary, f"::/loader/entries/{secondary_name}"], check=True)
+        subprocess.run(["mcopy", "-i", out_path, entry_primary, "::/loader/entries/01-gbos-android-a.conf"], check=True)
     finally:
-        for p in (loader_conf, entry_primary, entry_secondary):
+        for p in (loader_conf, entry_primary):
             if os.path.exists(p):
                 os.remove(p)
     log("[+] Built FAT32 ESP image (128 MiB)")
