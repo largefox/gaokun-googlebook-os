@@ -133,6 +133,9 @@ def patch_system_ext(work: str, mica_dir: str, dump_erofs: str, profile: str) ->
 
     # Patch /system_ext/etc/build.prop from pristine
     bp = pristine_cat(dump_erofs, erofs, "/etc/build.prop").decode("utf-8")
+    bp = bp.replace("ro.product.system_ext.brand=Dell", "ro.product.system_ext.brand=Huawei")
+    bp = bp.replace("ro.product.system_ext.manufacturer=Dell", "ro.product.system_ext.manufacturer=Huawei")
+    bp = bp.replace("ro.product.system_ext.model=XPS Googlebook", "ro.product.system_ext.model=Huawei Matebook E Go")
     bp = bp.replace(
         "ro.audio.ihaladaptervendorextension_enabled=true",
         "ro.audio.ihaladaptervendorextension_enabled=false",
@@ -269,6 +272,9 @@ def patch_product(work: str, mica_dir: str, dump_erofs: str, profile: str) -> No
 
     # Patch /product/etc/build.prop from pristine
     bp = pristine_cat(dump_erofs, erofs, "/etc/build.prop").decode("utf-8")
+    bp = bp.replace("ro.product.product.brand=Dell", "ro.product.product.brand=Huawei")
+    bp = bp.replace("ro.product.product.manufacturer=Dell", "ro.product.product.manufacturer=Huawei")
+    bp = bp.replace("ro.product.product.model=XPS Googlebook", "ro.product.product.model=Huawei Matebook E Go")
     bp = bp.replace("remote_provisioning.strongbox.rkp_only=1", "remote_provisioning.strongbox.rkp_only=0")
     bp = bp.replace("remote_provisioning.tee.rkp_only=1", "remote_provisioning.tee.rkp_only=0")
     bp = comment_out_prop(bp, "ro.setupwizard.require_network=any")
