@@ -183,6 +183,24 @@ def patch_system_ext(work: str, mica_dir: str, dump_erofs: str, profile: str) ->
         "(typeattributeset hal_graphics_allocator_client (gpuservice))\n"
         "(dontaudit gpuservice vendor_default_prop (file (read getattr map open)))\n"
         "(dontaudit gpuservice vendor_minigbm_debug_prop (file (read getattr map open)))\n"
+        "; Allow vendor.google.desktop.serviceability (Task Manager / Diagnostics) under Enforcing\n"
+        "(allow system_app proc_stat (file (ioctl read getattr lock map open watch watch_reads)))\n"
+        "(allow system_app proc_vmstat (file (ioctl read getattr lock map open watch watch_reads)))\n"
+        "(allow system_app proc_asound (dir (ioctl read getattr lock open watch watch_reads search)))\n"
+        "(allow system_app proc_asound (file (ioctl read getattr lock map open watch watch_reads)))\n"
+        "(allow system_app proc_asound (lnk_file (ioctl read getattr lock map open watch watch_reads)))\n"
+        "(allow system_app sysfs_type (dir (ioctl read getattr lock open watch watch_reads search)))\n"
+        "(allow system_app sysfs_type (file (ioctl read getattr lock map open watch watch_reads)))\n"
+        "(allow system_app sysfs_type (lnk_file (ioctl read getattr lock map open watch watch_reads)))\n"
+        "; Desktop serviceability AIDL service in system_server (originally in mica vendor_service_contexts)\n"
+        "(type desktop_serviceability_service)\n"
+        "(roletype object_r desktop_serviceability_service)\n"
+        "(typeattributeset service_manager_type (desktop_serviceability_service))\n"
+        "(typeattributeset system_server_service (desktop_serviceability_service))\n"
+        "(allow system_server desktop_serviceability_service (service_manager (add find)))\n"
+        "(allow system_app desktop_serviceability_service (service_manager (find)))\n"
+        "(allow priv_app desktop_serviceability_service (service_manager (find)))\n"
+        "(allow untrusted_app desktop_serviceability_service (service_manager (find)))\n"
     )
     if profile == "dev":
         cil_add += (
@@ -206,6 +224,16 @@ def patch_system_ext(work: str, mica_dir: str, dump_erofs: str, profile: str) ->
     )
     with open(pc_path, "w", newline="\n") as f:
         f.write(pc.rstrip("\n") + pc_add)
+
+    # Patch system_ext_service_contexts from pristine
+    sc_path = os.path.join(sysext_dir, "etc/selinux/system_ext_service_contexts")
+    sc = pristine_cat(dump_erofs, erofs, "/etc/selinux/system_ext_service_contexts").decode("utf-8")
+    sc_add = (
+        f"\n{MARKER}\n"
+        "com.android.server.desktop.serviceability.IDesktopServiceabilityService/default u:object_r:desktop_serviceability_service:s0\n"
+    )
+    with open(sc_path, "w", newline="\n") as f:
+        f.write(sc.rstrip("\n") + sc_add)
 
     log(f"[+] Patched /system_ext (profile={profile})")
 
