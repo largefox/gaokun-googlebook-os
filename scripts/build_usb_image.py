@@ -353,7 +353,7 @@ def verify_usb_disk(img_path: str, sha_path: str) -> None:
         for line in entries_listing.splitlines()
         if line.strip().lower().endswith(".conf")
     )
-    assert len(bls_names) >= 2 and "01-gbos-android-a.conf" in bls_names, f"Unexpected BLS entries: {bls_names}"
+    assert bls_names == ["01-gbos-android-a.conf"], f"Unexpected BLS entries: {bls_names}"
     esp_uuid = read_gpt_part_uuid(img_path, "esp")
     for entry_name in bls_names:
         cfg = subprocess.run(
@@ -363,6 +363,7 @@ def verify_usb_disk(img_path: str, sha_path: str) -> None:
         assert "androidboot.force_normal_boot" not in cfg, f"Unexpected androidboot.force_normal_boot in {entry_name}"
         assert "androidboot.boot_devices=" not in cfg, f"Unexpected androidboot.boot_devices= in {entry_name}"
         assert f"androidboot.boot_part_uuid={esp_uuid}" in cfg, f"Missing androidboot.boot_part_uuid={esp_uuid} in {entry_name}"
+        assert "androidboot.selinux=enforcing" in cfg, f"Missing androidboot.selinux=enforcing in {entry_name}"
         assert "androidboot.slot_suffix=_a" in cfg, f"Missing androidboot.slot_suffix=_a in {entry_name}"
     print(f"[PASS] FAT32 ESP files & BLS entries verified ({bls_names}, boot_part_uuid={esp_uuid})")
     print("ALL_USB_IMAGE_CHECKS_PASSED")
