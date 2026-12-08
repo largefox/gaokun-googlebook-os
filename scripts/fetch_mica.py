@@ -12,6 +12,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -28,6 +29,9 @@ import mica_disk  # noqa: E402
 LISTING_URL = "https://dl.google.com/dl/edgedl/device/recovery/production_recovery.json"
 DEFAULT_WORK = os.environ.get("GBOS_WORK", "/home/gray/gbos-gaokun3-work")
 DEFAULT_PARTITIONS = ["system_a", "system_ext_a", "product_a", "vendor_a"]
+# apply_patches.py 的补丁锚点是按该构建写的；Google 的 STABLE 通道会继续前推，
+# 所以这里默认锁定到 README 记录的那一版（旧构建的 recovery.zip 仍可下载）。
+PINNED_BUILD = os.environ.get("GBOS_MICA_BUILD", "16833189_CL3B.260622.286.R2")
 CHUNK_BYTES = 8 << 20
 PREFETCH = 4
 
@@ -82,6 +86,31 @@ def latest_release(device: str, channel: str) -> dict:
     if not matches:
         raise RuntimeError(f"No {device} {channel} release found in {LISTING_URL}")
     return max(matches, key=lambda x: x["buildidentifier"])
+
+
+def resolve_release(device: str, channel: str) -> dict:
+    """Pick the build the patch set was authored against.
+
+    fetch_mica 原实现取 max(buildidentifier)，线上 mica STABLE 已从
+    16833189_CL3B.260622.286.R2 推进到 17068098_CL3B.260622.301.R2，而补丁锚点
+    仍按 286 写。GBOS_MICA_BUILD 可显式指定；若列表里已无该条目，则按历史 URL
+    约定重建（dl.google.com 保留旧构建）。
+    """
+    with urllib.request.urlopen(LISTING_URL, timeout=60) as resp:
+        items = json.load(resp)
+    matches = [x for x in items if x.get("device") == device and x.get("channel") == channel]
+    if not matches:
+        raise RuntimeError(f"No {device} {channel} release found in {LISTING_URL}")
+    newest = max(matches, key=lambda x: x["buildidentifier"])
+    if not PINNED_BUILD:
+        return newest
+    for x in matches:
+        if x.get("buildidentifier") == PINNED_BUILD:
+            return x
+    num = PINNED_BUILD.split("_")[0]
+    url = re.sub(rf"/{device}-user/\d+/", f"/{device}-user/{num}/", newest["url"])
+    log(f"  pinned build {PINNED_BUILD} not in listing; rebuilt url -> {url}")
+    return {**newest, "buildidentifier": PINNED_BUILD, "url": url, "dateupdated": "pinned"}
 
 
 def zip_entry(url: str) -> tuple[int, int, int]:
@@ -298,7 +327,7 @@ def main() -> int:
     args = ap.parse_args()
 
     fsck_erofs = find_fsck_erofs()
-    rel = latest_release(args.device, args.channel)
+    rel = resolve_release(args.device, args.channel)
     build = rel["buildidentifier"]
     mica_root = os.path.join(args.work, args.device)
     out_dir = os.path.join(mica_root, build)
