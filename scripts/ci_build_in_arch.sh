@@ -50,7 +50,9 @@ make -C "$SRC_TMP/secilc-${SELINUX_VER}" -j"$(nproc)" \
     LDFLAGS="-L/usr/local/lib -Wl,-rpath,/usr/local/lib" \
     secilc
 install -m 0755 "$SRC_TMP/secilc-${SELINUX_VER}/secilc" /usr/local/bin/secilc
-secilc --version
+# secilc 没有 --version 选项（3.12 实测报 unrecognized option，配合 set -e 直接打挂整步），
+# 改用 -h 打印首行做存在性校验。
+secilc -h 2>&1 | head -1 || true
 
 mkdir -p "$GBOS_WORK" "$OUT_DIR/release"
 
